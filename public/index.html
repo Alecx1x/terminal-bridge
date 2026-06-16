@@ -1,0 +1,1060 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Terminal Bridge</title>
+<!-- Inline SVG favicon: green ">_" terminal prompt on a dark rounded tile — easy to spot among tabs. -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Cpath d='M7 10l5 4-5 4' fill='none' stroke='%233fb950' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cline x1='15' y1='21' x2='24' y2='21' stroke='%233fb950' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css">
+<script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js"></script>
+<style>
+  :root{--bg:#0d1117;--panel:#161b22;--border:#2a3140;--txt:#e6edf3;--muted:#8b96a5;--accent:#4f8cff;--green:#2ea043;--red:#f85149}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+  #app{display:flex;flex-direction:column;height:100%;height:100dvh}
+  /* tabs */
+  #tabs{display:flex;gap:6px;padding:8px 10px;overflow-x:auto;background:var(--panel);
+    border-bottom:1px solid var(--border);flex:none;align-items:center}
+  .tab{flex:none;padding:7px 13px;border-radius:8px;background:#1c2230;border:1px solid var(--border);
+    border-left:4px solid transparent;font-size:13px;white-space:nowrap;color:var(--muted);position:relative;overflow:hidden}
+  /* left color strip — a pseudo-element so it can show a STRIPED gradient (borders can't) */
+  .tab::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--bar,transparent);pointer-events:none}
+  /* rename + color menu */
+  #tabMenu{position:fixed;z-index:80;display:none;background:var(--panel);border:1px solid var(--border);
+    border-radius:12px;padding:12px;width:236px;box-shadow:0 10px 30px rgba(0,0,0,.6)}
+  #tabMenu .tmhdr{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin-bottom:7px}
+  #tmName{width:100%;background:#0d1117;border:1px solid var(--border);color:var(--txt);padding:10px;border-radius:8px;font-size:15px}
+  #tmColors{display:flex;flex-wrap:wrap;gap:7px;margin:11px 0}
+  .tmsw{width:27px;height:27px;border-radius:7px;cursor:pointer;border:2px solid rgba(255,255,255,.22)}
+  .tmsw.sel{border-color:#fff;box-shadow:0 0 0 2px var(--accent)}
+  .tmsw.none{display:flex;align-items:center;justify-content:center;background:#222a37;color:var(--muted);font-size:14px}
+  #tabMenu .tmrow{display:flex;gap:8px}
+  #tabMenu .tmrow button{flex:1;padding:10px;border-radius:8px;border:1px solid var(--border);background:#1c2230;color:var(--txt);font-size:13px;font-weight:600}
+  #tabMenu .tmrow .tmkill{background:#3a1d1d;border-color:#5a2a2a;color:#ff8a8a}
+  .tab.active{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600}
+  .tab.kill{padding:7px 10px}
+  /* attention indicator on tabs — a fixed-size dot so tab width never changes */
+  .tab .tdot{display:inline-block;width:8px;height:8px;border-radius:50%;background:transparent;margin-right:6px;vertical-align:middle;transition:background .2s}
+  .tab.need-choice{border-color:#e3b341}
+  .tab.need-choice .tdot{background:#e3b341}
+  .tab.need-idle{border-color:#2ea043}
+  .tab.need-idle .tdot{background:#2ea043}
+  /* parallel (worktree) tabs — shorter/smaller so they read as children of their main */
+  .tab.wt{padding-top:3px;padding-bottom:3px;font-size:12px;align-self:center;opacity:.92}
+  /* state banner — ABSOLUTE overlay at top of terminal, so show/hide never
+     resizes the terminal or moves the page */
+  #statebar{position:absolute;top:0;left:0;right:0;z-index:5;display:none;align-items:center;gap:8px;
+    padding:9px 14px;font-size:13.5px;font-weight:700;pointer-events:none}
+  #statebar.choice{display:flex;background:rgba(58,46,16,.97);color:#ffd66b;animation:soft 1.4s ease-in-out infinite}
+  #statebar.idle{display:flex;background:rgba(15,46,27,.97);color:#8ef0a8;animation:soft 2s ease-in-out infinite}
+  @keyframes soft{0%,100%{opacity:.82}50%{opacity:1}}
+  #newBtn{flex:none;padding:7px 11px;border-radius:8px;background:transparent;border:1px dashed var(--border);
+    color:var(--muted);font-size:13px}
+  #resumeBtn{flex:none;padding:7px 11px;border-radius:8px;background:#241a36;border:1px solid #4b2f78;
+    color:#d6bcff;font-size:13px;white-space:nowrap}
+  #wtBtn{flex:none;padding:7px 11px;border-radius:8px;background:#1a2436;border:1px solid #2f4b78;
+    color:#bcd6ff;font-size:13px;white-space:nowrap}
+  /* resume picker overlay */
+  #resumeOverlay{position:fixed;inset:0;z-index:60;background:#0d1117;display:none;flex-direction:column}
+  #resumeOverlay.show{display:flex}
+  #resumeOverlay .rhead{flex:none;display:flex;align-items:center;gap:8px;padding:10px 12px;
+    padding-top:calc(10px + env(safe-area-inset-top));background:var(--panel);border-bottom:1px solid var(--border)}
+  #resumeOverlay .rtitle{flex:1;font-weight:700;font-size:15px}
+  #resumeOverlay .rbtn{padding:8px 12px;border-radius:9px;background:#1c2230;border:1px solid var(--border);color:var(--txt);font-size:14px;font-weight:700}
+  #resumeOverlay .rbtn.close{background:var(--accent);border-color:var(--accent);color:#fff}
+  #resumeList{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:12px 12px calc(20px + env(safe-area-inset-bottom))}
+  .rsitem{padding:12px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;background:var(--panel)}
+  .rsitem .rsmeta{font-size:11.5px;color:var(--muted);margin-bottom:4px;display:flex;justify-content:space-between;gap:8px}
+  .rsitem .rsprev{font-size:14px;color:var(--txt);word-break:break-word;line-height:1.4}
+  .rsitem:active{border-color:var(--accent);background:#1c2230}
+  .rsempty{color:var(--muted);text-align:center;padding:34px 20px;font-size:14px}
+  body.pc #newBtn,body.pc #resumeBtn,body.pc #wtBtn,body.pc #gatherBtn,body.pc #deployBtn{font-size:12px;padding:6px 9px}
+  #gatherBtn{flex:none;padding:7px 11px;border-radius:8px;background:#16281a;border:1px solid #2f6b3a;
+    color:#9be6b0;font-size:13px;white-space:nowrap}
+  #deployBtn{flex:none;padding:7px 11px;border-radius:8px;background:#2a1d10;border:1px solid #7a4a1a;
+    color:#ffc98a;font-size:13px;white-space:nowrap}
+  #compactBtn{flex:none;padding:7px 11px;border-radius:8px;background:#10262a;border:1px solid #1f6b73;
+    color:#8fe3ec;font-size:13px;white-space:nowrap}
+  body.pc #newBtn,body.pc #wtBtn,body.pc #gatherBtn,body.pc #deployBtn,body.pc #compactBtn{font-size:12px;padding:6px 9px}
+  /* terminal */
+  #termWrap{flex:1;min-height:0;position:relative;background:#000;overflow:hidden}
+  /* transient toast (clipboard confirmations) */
+  #toast{position:fixed;bottom:calc(16px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);
+    background:rgba(20,26,38,.97);color:#cfe0ff;border:1px solid var(--border);padding:9px 15px;border-radius:10px;
+    font-size:13px;font-weight:600;z-index:90;opacity:0;transition:opacity .2s;pointer-events:none;box-shadow:0 4px 16px rgba(0,0,0,.55);max-width:80vw;text-align:center}
+  #toast.show{opacity:1}
+  #term{position:absolute;inset:0;padding:6px}
+  /* let a finger drag scroll the terminal history (xterm defaults can block it) */
+  .xterm-viewport{touch-action:pan-y !important;-webkit-overflow-scrolling:touch;overflow-y:auto !important}
+  .xterm-screen{touch-action:pan-y}
+  /* ---- PC-only: trimmed, smaller controls + mouse zoom ---- */
+  .pc-only{display:none}
+  body.pc .pc-only{display:flex}
+  body.pc .key:not(.pc-keep){display:none}      /* keep only 1/2/3 + yes,continue */
+  body.pc .krow.pc-hide{display:none}
+  body.pc #keys{gap:6px;padding:6px 8px;padding-bottom:calc(6px + env(safe-area-inset-bottom))}
+  body.pc .krow{gap:6px}
+  body.pc .key.pc-keep{padding:9px 0;font-size:14px;font-weight:700}   /* significantly smaller */
+  body.pc .key.num.pc-keep{font-size:15px}
+  body.pc .key.go.wide.pc-keep{font-size:13px}
+  body.pc .inputrow{display:none}  /* PC types straight into the terminal */
+  #pcZoom{position:absolute;top:8px;left:8px;z-index:6;display:none;gap:6px}
+  body.pc #pcZoom{display:flex}  /* terminal zoom = PC only; resizing the shared terminal from mobile would break the PC view. Use the 📖 reader to zoom on mobile. */
+  #pcZoom button{width:40px;height:34px;border-radius:8px;background:rgba(28,34,48,.9);
+    border:1px solid var(--border);color:#cfe0ff;font-size:14px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,.5)}
+  /* always-available scroll buttons (right edge) — clicks can't be eaten by the terminal */
+  #scrollCtl{position:absolute;right:8px;top:58px;z-index:6;display:flex;flex-direction:column;gap:6px}
+  #scrollCtl button{width:42px;height:38px;border-radius:9px;background:rgba(28,34,48,.92);
+    border:1px solid var(--border);color:#cfe0ff;font-size:15px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,.5)}
+  #scrollCtl button:active{background:var(--accent)}
+  /* floating "read" button */
+  #readBtn{position:absolute;top:8px;right:44px;z-index:6;width:42px;height:42px;border-radius:50%;
+    background:rgba(28,34,48,.9);border:1px solid var(--border);color:#cfe0ff;font-size:19px;display:flex;
+    align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,.5)}
+  /* tiny toggle to hide/show the 📖 + ▲▼⤓ overlay buttons (they cover terminal output) */
+  #ctlToggle{position:absolute;top:8px;right:8px;z-index:7;width:28px;height:28px;border-radius:8px;
+    background:rgba(28,34,48,.65);border:1px solid var(--border);color:#9fb4d8;font-size:13px;cursor:pointer;
+    display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,.4);opacity:.55}
+  #ctlToggle:hover{opacity:1}
+  body.hide-ctl #readBtn, body.hide-ctl #scrollCtl{display:none}
+  /* reading view — clean, large, word-wrapped text of what's on screen */
+  #reader{position:fixed;inset:0;z-index:60;background:#0d1117;display:none;flex-direction:column}
+  #reader.show{display:flex}
+  #reader .rhead{flex:none;display:flex;align-items:center;gap:8px;padding:10px 12px;
+    padding-top:calc(10px + env(safe-area-inset-top));background:var(--panel);border-bottom:1px solid var(--border)}
+  #reader .rhead .rtitle{flex:1;font-weight:700;font-size:15px}
+  #reader .rbtn{padding:8px 12px;border-radius:9px;background:#1c2230;border:1px solid var(--border);color:var(--txt);font-size:15px;font-weight:700}
+  #reader .rbtn.close{background:var(--accent);border-color:var(--accent);color:#fff}
+  #readerBody{flex:1;overflow-y:auto;padding:16px 16px calc(24px + env(safe-area-inset-bottom));
+    font-family:ui-monospace,Menlo,Consolas,monospace;font-size:16px;line-height:1.6;color:#e6edf3;
+    white-space:pre-wrap;word-break:break-word;-webkit-overflow-scrolling:touch}
+  #reader .rfoot{flex:none;display:flex;gap:8px;padding:8px 12px;padding-bottom:calc(8px + env(safe-area-inset-bottom));
+    background:var(--panel);border-top:1px solid var(--border)}
+  #reader .rfoot input{flex:1;background:#0d1117;border:1px solid var(--border);color:var(--txt);padding:12px;border-radius:10px;font-size:16px}
+  #reader .rfoot button{padding:0 16px;border-radius:10px;background:var(--green);border:none;color:#fff;font-weight:700;font-size:15px}
+  #reader .rauto{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px;padding:0 4px}
+  /* quick keys */
+  #keys{flex:none;background:var(--panel);border-top:1px solid var(--border);padding:8px;
+    padding-bottom:calc(8px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:8px}
+  .krow{display:flex;gap:8px}
+  .key{flex:1;padding:17px 0;border-radius:12px;background:#222b3d;border:1px solid var(--border);
+    color:var(--txt);font-size:18px;font-weight:700;text-align:center;user-select:none;box-shadow:0 1px 0 rgba(0,0,0,.35)}
+  .key:active{background:var(--accent);border-color:var(--accent);transform:translateY(1px)}
+  .key.wide{flex:2.4}
+  .key.num{background:#16233f;border-color:#2f4b78;color:#bcd6ff;font-size:20px}
+  .key.go{background:var(--green);border-color:#3fbf5a;color:#fff;font-size:16px}
+  .key.stop{background:#3a1d1d;border-color:#5a2a2a;color:#ff8a8a;font-size:14px}
+  .key.small{font-size:13px;font-weight:600;padding:13px 0;color:var(--muted)}
+  .inputrow{display:flex;gap:7px}
+  #txt{flex:1;background:#0d1117;border:1px solid var(--border);color:var(--txt);
+    padding:12px;border-radius:10px;font-size:16px}
+  #send{padding:0 18px;border-radius:10px;background:var(--accent);border:none;color:#fff;font-weight:700;font-size:15px}
+  /* PIN gate */
+  #gate{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;z-index:100;flex-direction:column;gap:16px;padding:24px}
+  #gate h1{font-size:20px;margin:0}
+  #gate input{font-size:24px;text-align:center;letter-spacing:8px;width:180px;padding:14px;
+    background:var(--panel);border:1px solid var(--border);border-radius:12px;color:var(--txt)}
+  #gate button{padding:13px 30px;border-radius:12px;background:var(--accent);border:none;color:#fff;font-weight:700;font-size:16px}
+  #gateMsg{color:var(--red);font-size:13px;height:16px}
+  #status{position:fixed;top:6px;right:10px;font-size:11px;color:var(--muted);z-index:50;display:flex;align-items:center;gap:6px}
+  #bell{background:transparent;border:none;font-size:16px;padding:0;cursor:pointer;line-height:1}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--red);margin-right:4px;vertical-align:middle}
+  .dot.on{background:var(--green)}
+</style>
+</head>
+<body>
+<div id="gate">
+  <h1>🔒 Terminal Bridge</h1>
+  <input id="pin" type="password" placeholder="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <button onclick="submitPin()">Unlock</button>
+  <div id="gateMsg"></div>
+</div>
+
+<div id="status"><button id="bell" title="Alerts when a session needs you">🔔</button><span class="dot" id="dot"></span><span id="statusTxt">offline</span></div>
+
+<div id="tabMenu">
+  <div class="tmhdr">Rename / color</div>
+  <input id="tmName" placeholder="tab name…" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <div id="tmColors"></div>
+  <div class="tmrow">
+    <button onclick="tabMenuSave()">Save name</button>
+    <button class="tmkill" onclick="tabMenuKill()">Close</button>
+  </div>
+</div>
+
+<div id="reader">
+  <div class="rhead">
+    <span class="rtitle" id="readerTitle">Reading</span>
+    <button class="rbtn" onclick="readerFont(-1)">A−</button>
+    <button class="rbtn" onclick="readerFont(1)">A+</button>
+    <label class="rauto"><input type="checkbox" id="rauto" checked> follow</label>
+    <button class="rbtn close" onclick="closeReader()">Done</button>
+  </div>
+  <div id="readerBody"></div>
+  <div class="rfoot">
+    <input id="rtxt" placeholder="reply to Claude…" autocomplete="off" autocapitalize="off">
+    <button onclick="readerSend()">Send ⏎</button>
+  </div>
+</div>
+
+<div id="resumeOverlay">
+  <div class="rhead">
+    <span class="rtitle">↻ Resume a session</span>
+    <button class="rbtn" onclick="send({type:'list-resumable'})">Refresh</button>
+    <button class="rbtn close" onclick="closeResume()">Close</button>
+  </div>
+  <div id="resumeList"></div>
+</div>
+
+<div id="app" style="display:none">
+  <div id="tabs"></div>
+  <div id="termWrap"><div id="statebar"></div><div id="term"></div><button id="ctlToggle" title="Hide scroll/read buttons" onclick="toggleCtl()">⊟</button><button id="readBtn" title="Reading view">📖</button><div id="pcZoom"><button onclick="termZoom(-1)" title="Zoom out">A−</button><button onclick="termZoom(1)" title="Zoom in">A+</button></div><div id="scrollCtl"><button onclick="scrollBy_(-6)" title="Scroll up">▲</button><button onclick="scrollBy_(6)" title="Scroll down">▼</button><button onclick="toBottom_()" title="Jump to latest">⤓</button></div></div>
+  <div id="keys">
+    <div class="krow">
+      <div class="key num pc-keep" data-send="1">1</div>
+      <div class="key num pc-keep" data-send="2">2</div>
+      <div class="key num pc-keep" data-send="3">3</div>
+      <div class="key num pc-keep" data-send="4">4</div>
+      <div class="key num pc-keep" data-send="5">5</div>
+    </div>
+    <div class="krow">
+      <div class="key go wide pc-keep" data-send="yes, continue\r">✓ yes, continue</div>
+      <div class="key go pc-keep" data-send="yes\r">✓ yes</div>
+    </div>
+    <div class="inputrow">
+      <input id="txt" placeholder="type a command…" autocomplete="off" autocapitalize="off" autocorrect="off">
+      <button id="send">Send ⏎</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+// PC vs mobile — drives the trimmed layout + mouse controls (mobile unchanged).
+const isMobile = matchMedia("(pointer: coarse)").matches || /Android|iPhone|iPad|iPod|Mobile|Silk/i.test(navigator.userAgent);
+document.body.classList.add(isMobile ? "mobile" : "pc");
+let ws, term, fit, activeId = null, sessions = [], pendingPin = null;
+let reconnectT = null;
+let states = {}; // sessionId -> "active" | "choice" | "idle"
+let acked = {};  // sessionId -> true once you've VIEWED its current settle (clears the dot)
+let stickBottom = true; // false while the user has scrolled up to read history
+let projects = []; // [{name, cwd, git}] — for worktree/parallel sessions
+let ptyCols = 100, ptyRows = 30; // the SHARED pty grid (the PC owns it; mobile mirrors it)
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(proto + "://" + location.host);
+  ws.onopen = () => setStatus(true);
+  ws.onclose = () => { setStatus(false); scheduleReconnect(); };
+  ws.onerror = () => ws.close();
+  ws.onmessage = (e) => handle(JSON.parse(e.data));
+}
+function scheduleReconnect() {
+  clearTimeout(reconnectT);
+  reconnectT = setTimeout(connect, 1500);
+}
+function setStatus(on) {
+  $("dot").classList.toggle("on", on);
+  $("statusTxt").textContent = on ? "connected" : "reconnecting…";
+}
+function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+function handle(m) {
+  switch (m.type) {
+    case "auth_required":
+      if (pendingPin !== null) send({ type: "auth", pin: pendingPin });
+      break;
+    case "auth_ok":
+      localStorage.setItem("bridgePin", pendingPin);
+      $("gate").style.display = "none";
+      $("app").style.display = "flex";
+      send({ type: "hello", mobile: isMobile }); // declares who owns the shared terminal size
+      initTerm();
+      break;
+    case "auth_fail":
+      $("gateMsg").textContent = "Wrong PIN";
+      localStorage.removeItem("bridgePin");
+      pendingPin = null;
+      break;
+    case "sessions":
+      sessions = m.list;
+      m.list.forEach(s => { if (s.state) states[s.id] = s.state; });
+      renderTabs();
+      if (!activeId && sessions.length) selectSession(sessions[0].id);
+      if (activeId && !sessions.find(s => s.id === activeId) && sessions.length) selectSession(sessions[0].id);
+      break;
+    case "projects":
+      projects = m.list;
+      break;
+    case "created":
+      selectSession(m.id);
+      break;
+    case "resumable":
+      renderResumeList(m.list);
+      break;
+    case "notice":
+      alert(m.message);
+      break;
+    case "error":
+      alert("⚠ " + m.message);
+      break;
+    case "snapshot":
+      states[m.id] = m.state || "active";
+      if (m.id === activeId && term) { term.reset(); stickBottom = true; term.write(m.data, () => { term.scrollToBottom(); scheduleReader(); }); }
+      renderTabs(); updateBanner();
+      break;
+    case "data":
+      if (m.id === activeId && term) {
+        // When Claude (mouse tracking) is driving, it manages its own scroll —
+        // don't force xterm to the bottom. Only do the hold-position / follow
+        // logic for a plain shell that actually uses xterm's scrollback.
+        const modes = term.modes || {};
+        const tracking = modes.mouseTrackingMode && modes.mouseTrackingMode !== "none";
+        const keepTop = (!tracking && !stickBottom) ? term.buffer.active.viewportY : -1;
+        term.write(m.data, () => {
+          if (keepTop >= 0) { if (term.buffer.active.viewportY !== keepTop) term.scrollToLine(keepTop); }
+          else if (!tracking && stickBottom) term.scrollToBottom();
+          scheduleReader();
+        });
+      }
+      break;
+    case "size":
+      applyPtySize(m.id, m.cols, m.rows);
+      break;
+    case "state":
+      applyState(m.id, m.state);
+      break;
+    case "exit":
+      if (m.id === activeId && term) term.write("\r\n\x1b[90m[session ended]\x1b[0m\r\n");
+      break;
+  }
+}
+
+function submitPin() {
+  pendingPin = $("pin").value.trim();
+  $("gateMsg").textContent = "";
+  send({ type: "auth", pin: pendingPin });
+}
+$("pin").addEventListener("keydown", e => { if (e.key === "Enter") submitPin(); });
+
+// ---- clipboard: make Claude's OSC-52 copies actually land on THIS device ----
+// The async Clipboard API needs a secure context (the https tunnel — not plain LAN
+// http) AND user activation; OSC 52 arrives async over the socket, so it's often
+// blocked. We try async → legacy execCommand → and as a last resort flush on the
+// next tap/keypress (which carries activation). So a copy never silently fails.
+let pendingCopy = null;
+function copyToClipboard(text) {
+  pendingCopy = text;
+  if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(() => { pendingCopy = null; toast("✓ Copied " + text.length + " chars"); })
+      .catch(() => legacyCopy(text));
+  } else { legacyCopy(text); }
+}
+function legacyCopy(text) {
+  let ok = false;
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.setAttribute("readonly", "");
+    ta.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0";
+    document.body.appendChild(ta); ta.focus(); ta.select();
+    try { ta.setSelectionRange(0, text.length); } catch {}
+    ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+  } catch {}
+  if (ok) { pendingCopy = null; toast("✓ Copied " + text.length + " chars"); }
+  else { toast("Copy ready — tap anywhere to grab " + text.length + " chars"); } // pendingCopy flushed on next gesture
+}
+// Last resort: a recent copy that couldn't write yet gets flushed on the next TAP
+// (which carries the activation the clipboard write needs). We avoid keydown so it
+// never disrupts typing, and restore terminal focus afterward.
+["pointerdown", "touchend"].forEach(ev => document.addEventListener(ev, () => {
+  if (pendingCopy == null) return;
+  const t = pendingCopy;
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = t; ta.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0";
+    document.body.appendChild(ta); ta.focus(); ta.select();
+    const ok = document.execCommand("copy"); document.body.removeChild(ta);
+    if (ok) { pendingCopy = null; toast("✓ Copied " + t.length + " chars"); if (!isMobile && term) { try { term.focus(); } catch {} } }
+  } catch {}
+}, true));
+let toastTimer = null;
+function toast(msg) {
+  let el = $("toast");
+  if (!el) { el = document.createElement("div"); el.id = "toast"; document.body.appendChild(el); }
+  el.textContent = msg; el.classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("show"), 1700);
+}
+
+function initTerm() {
+  if (term) return;
+  term = new Terminal({
+    fontSize: +(localStorage.getItem("termFont") || (isMobile ? 14 : 18)),
+    cursorBlink: true, scrollback: 5000,
+    lineHeight: 1.3,        // more vertical breathing room
+    letterSpacing: 0.7,     // keeps glyphs from meshing on odd TV resolutions
+    fontWeight: 500, fontWeightBold: 700,
+    theme: { background: "#000000", foreground: "#eef2f6" }, // brighter text for contrast
+    fontFamily: '"Cascadia Mono","Cascadia Code",Consolas,"DejaVu Sans Mono",ui-monospace,monospace',
+  });
+  fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open($("term"));
+  // Claude copies via OSC 52 (ESC]52;c;<base64>) — xterm ignores it by default, so
+  // the copy never reached THIS browser's clipboard (only the PC's). Capture it and
+  // write it to the local clipboard, with fallbacks for when the async API is blocked.
+  if (term.parser && term.parser.registerOscHandler) {
+    term.parser.registerOscHandler(52, (data) => {
+      try {
+        const b64 = String(data).split(";").pop().trim();
+        if (!b64 || b64 === "?") return true;
+        let text; try { text = decodeURIComponent(escape(atob(b64))); } catch { text = atob(b64); }
+        if (text) copyToClipboard(text);
+      } catch {}
+      return true; // handled
+    });
+  }
+  doFit();
+  // typing in the terminal goes straight to the session (PC types here directly)
+  term.onData(d => { stickBottom = true; send({ type: "input", id: activeId, data: d }); });
+  if (!isMobile) setTimeout(() => { try { term.focus(); } catch {} }, 60);
+  window.addEventListener("resize", doFit);
+  new ResizeObserver(doFit).observe($("termWrap"));
+
+  // Finger-scroll the history. Claude Code enables mouse tracking, which makes
+  // xterm hand drags to the app instead of scrolling — so we intercept the touch
+  // (capture phase) and drive the scrollback ourselves.
+  const el = $("term");
+  let touchY = null, lastScroll = 0;
+  const LINE = 26;        // px of finger travel per line (bigger = less twitchy)
+  const SCROLL_MS = 55;   // throttle so we batch lines into fewer redraws (smoother)
+  el.addEventListener("touchstart", (e) => {
+    if (e.touches.length === 1) touchY = e.touches[0].clientY;
+  }, { capture: true, passive: true });
+  el.addEventListener("touchmove", (e) => {
+    if (touchY === null || !term) return;
+    e.preventDefault(); e.stopPropagation();   // we own vertical drags (Claude mouse-tracking off the table)
+    const now = Date.now();
+    if (now - lastScroll < SCROLL_MS) return;  // throttle → coalesce many tiny moves into one scroll
+    const dy = e.touches[0].clientY - touchY;
+    const lines = Math.trunc(dy / LINE);
+    if (lines !== 0) { appScroll(-lines); touchY = e.touches[0].clientY; lastScroll = now; }
+  }, { capture: true, passive: false });
+  el.addEventListener("touchend", () => { touchY = null; }, { capture: true, passive: true });
+
+  // Mouse/wheel scroll + ctrl+wheel zoom. Attached ALWAYS (not gated to PC) —
+  // on touch-only devices these events simply never fire, so it's harmless, but
+  // it guarantees a mouse/TV browser can scroll even if mis-detected as "mobile".
+  // Mouse wheel: ctrl+wheel zooms; a normal wheel is left to xterm, which natively
+  // forwards it to Claude (Claude scrolls its own history) or scrolls shell
+  // scrollback. We deliberately do NOT intercept mouse drags — that frees
+  // Shift+drag for native text selection and stops the view jumping as you move
+  // the mouse around (Claude's mouse-tracking otherwise reacts to every move).
+  el.addEventListener("wheel", (e) => {
+    if (term && e.ctrlKey) { e.preventDefault(); e.stopPropagation(); termZoom(e.deltaY < 0 ? 1 : -1); }
+  }, { capture: true, passive: false });
+}
+function doFit() {
+  if (!fit || !term) return;
+  if (isMobile) {
+    // A phone NEVER renegotiates the shared grid while a PC is connected — the
+    // server ignores its proposal in that case (so the PC view is untouched).
+    // We just re-mirror the current grid (re-fit the font to this width) and
+    // send a comfortable proposal in case the phone is the only one connected.
+    applyPtySize(activeId, ptyCols, ptyRows);
+    proposeMobileSize();
+    return;
+  }
+  try {
+    // The PC owns the shared size: fit to its viewport and claim the grid.
+    fit.fit();
+    if (document.visibilityState === "visible") send({ type: "resize", id: activeId, cols: term.cols, rows: term.rows });
+  } catch {}
+}
+// Phone-only fallback: propose a grid sized to the phone using a FIXED baseline
+// font (stays stable even after we shrink the font to mirror a PC). The server
+// applies it only when no PC is connected; otherwise it's ignored.
+function proposeMobileSize() {
+  const wrap = $("termWrap"); if (!wrap) return;
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  if (!w || !h) return;
+  const base = 14;
+  const cols = Math.max(24, Math.floor(w / (base * 0.6)));
+  const rows = Math.max(8, Math.floor(h / (base * 1.3)));
+  if (document.visibilityState === "visible") send({ type: "resize", id: activeId, cols, rows });
+}
+// The shared pty's grid is `cols`×`rows`. Render at EXACTLY that grid. On the PC
+// we just match it. On a phone we don't own the size, so we shrink the FONT until
+// all `cols` fit the screen width — you see the PC's whole terminal scaled to your
+// phone (crisp text, no horizontal scroll, never garbled). Big text → 📖 reader.
+function applyPtySize(id, cols, rows) {
+  if (!term || !cols || !rows || id !== activeId) return;
+  ptyCols = cols; ptyRows = rows;
+  if (isMobile) {
+    const wrap = $("termWrap") || {};
+    const w = (wrap.clientWidth || 360) - 4, h = (wrap.clientHeight || 480) - 4;
+    // Fit the WHOLE grid into the visible terminal box — both cols across the width
+    // AND rows down the height. Sizing to width alone let a tall grid (many rows,
+    // e.g. a session opened on a big screen) render taller than the box and spill
+    // over the keypad. Taking the smaller font guarantees it always fits inside.
+    const byW = w / cols / 0.6;   // 0.6 ≈ monospace cell-width / font-size
+    const byH = h / rows / 1.34;  // 1.34 ≈ cell-height / font-size (lineHeight 1.3 + slack)
+    let fs = Math.floor(Math.min(byW, byH));
+    fs = Math.max(4, Math.min(15, fs));
+    if (term.options.fontSize !== fs) term.options.fontSize = fs;
+  }
+  try { term.resize(cols, rows); } catch {}
+}
+// Scroll. Claude Code keeps mouse-tracking ON and renders its own conversation,
+// so xterm's scrollback is basically empty — scrolling it does nothing. Instead
+// we send WHEEL events to the app so Claude scrolls its (full) history natively.
+// At a plain shell (no mouse tracking) we fall back to xterm's own scrollback.
+function appScroll(ticks) { // ticks <0 = up (older), >0 = down (newer)
+  if (!term || !activeId) return;
+  const modes = term.modes || {};
+  const tracking = modes.mouseTrackingMode && modes.mouseTrackingMode !== "none";
+  if (tracking) {
+    const n = Math.min(12, Math.abs(ticks)) || 1;
+    const btn = ticks < 0 ? 64 : 65;          // 64 = wheel up, 65 = wheel down
+    const col = Math.max(1, Math.floor((term.cols || 80) / 2));
+    const row = Math.max(1, Math.floor((term.rows || 24) / 2));
+    const seq = `\x1b[<${btn};${col};${row}M`; // SGR wheel report over the screen center
+    send({ type: "input", id: activeId, data: seq.repeat(n) });
+  } else {
+    term.scrollLines(ticks);
+    updateStick();
+  }
+}
+function scrollBy_(n) { appScroll(n); }
+function toBottom_() {
+  const modes = term && term.modes || {};
+  if (modes.mouseTrackingMode && modes.mouseTrackingMode !== "none") appScroll(40); // many wheel-downs
+  else if (term) { term.scrollToBottom(); stickBottom = true; }
+}
+// Are we parked at the bottom? Decides whether new output auto-follows.
+function updateStick() {
+  if (!term) return;
+  const b = term.buffer.active;
+  stickBottom = b.viewportY >= b.baseY - 1;
+}
+// Zoom the terminal font (PC). Persists, then re-fits so cols/rows stay correct.
+function termZoom(d) {
+  if (!term) return;
+  let fs = (term.options.fontSize || 15) + d;
+  fs = Math.max(9, Math.min(28, fs));
+  term.options.fontSize = fs;
+  localStorage.setItem("termFont", fs);
+  doFit();
+}
+
+// ---- Reading view: clean, large, word-wrapped text of what's on the screen.
+// Pulled from xterm's RESOLVED buffer (not the raw stream), so TUI redraws are
+// already collapsed — you read exactly what Claude shows, minus the box clutter.
+let readerOpen = false, readerTimer = null;
+let readerFontPx = +(localStorage.getItem("readerFont") || 17);
+function cleanForReading(s) {
+  return s
+    .replace(/[─━│┃╭╮╯╰┌┐└┘├┤┬┴┼╔╗╚╝║═╠╣╦╩╬▏▕▌▐█▀▄▔▁]/g, " ") // box-drawing → space
+    .split("\n").map(l => l.replace(/\s+$/, "")).join("\n")
+    .replace(/\n{3,}/g, "\n\n").trim();
+}
+function readBufferText() {
+  if (!term) return "";
+  const buf = term.buffer.active;
+  const out = [];
+  const start = Math.max(0, buf.length - 800); // recent output only — keeps it snappy
+  for (let i = start; i < buf.length; i++) {
+    const ln = buf.getLine(i);
+    out.push(ln ? ln.translateToString(true) : "");
+  }
+  return cleanForReading(out.join("\n"));
+}
+function scheduleReader() {
+  if (!readerOpen) return;
+  clearTimeout(readerTimer);
+  readerTimer = setTimeout(refreshReader, 200);
+}
+function refreshReader() {
+  if (!readerOpen) return;
+  const body = $("readerBody");
+  const follow = $("rauto").checked;
+  body.style.fontSize = readerFontPx + "px";
+  body.textContent = readBufferText() || "(no output yet)";
+  if (follow) body.scrollTop = body.scrollHeight;
+}
+// Hide/show the floating 📖 + ▲▼⤓ overlay buttons (they cover terminal output).
+// The tiny ⊟/⊞ toggle stays so you can bring them back. Choice persists.
+function toggleCtl() {
+  const hidden = document.body.classList.toggle("hide-ctl");
+  localStorage.setItem("hideCtl", hidden ? "1" : "0");
+  const b = $("ctlToggle");
+  if (b) { b.textContent = hidden ? "⊞" : "⊟"; b.title = hidden ? "Show scroll/read buttons" : "Hide scroll/read buttons"; }
+}
+if (localStorage.getItem("hideCtl") === "1") {
+  document.body.classList.add("hide-ctl");
+  const _b = $("ctlToggle");
+  if (_b) { _b.textContent = "⊞"; _b.title = "Show scroll/read buttons"; }
+}
+function openReader() {
+  if (!term) return;
+  readerOpen = true;
+  const s = sessions.find(x => x.id === activeId);
+  $("readerTitle").textContent = "📖 " + (s ? s.name : "Reading");
+  $("reader").classList.add("show");
+  refreshReader();
+  $("readerBody").scrollTop = $("readerBody").scrollHeight;
+}
+function closeReader() { readerOpen = false; $("reader").classList.remove("show"); }
+function readerFont(d) {
+  readerFontPx = Math.max(12, Math.min(30, readerFontPx + d * 2));
+  localStorage.setItem("readerFont", readerFontPx);
+  refreshReader();
+}
+function readerSend() {
+  if (!activeId) return;
+  const v = $("rtxt").value;
+  if (v === "") return;
+  typeAndEnter(v);
+  $("rtxt").value = "";
+  $("rtxt").focus();
+  setTimeout(refreshReader, 450);
+}
+
+// Order tabs so each parallel (worktree) sits right after its project's main tab.
+// Each session must appear EXACTLY ONCE: worktrees attach to the FIRST main of
+// their project only — otherwise a transient same-project tab (e.g. "🚀 Deploy
+// Anpi", which is project=Anpi but not a worktree) becomes a second "main" and
+// the worktree agents get listed again under it (the duplicate-agents bug).
+function orderedSessions() {
+  const mains = sessions.filter(s => !s.worktree);
+  const wts = sessions.filter(s => s.worktree);
+  const out = [];
+  const placed = new Set();
+  mains.forEach(m => {
+    if (placed.has(m.id)) return;
+    out.push(m); placed.add(m.id);
+    wts.forEach(w => { if (!placed.has(w.id) && w.project && w.project === m.project) { out.push(w); placed.add(w.id); } });
+  });
+  wts.forEach(w => { if (!placed.has(w.id)) { out.push(w); placed.add(w.id); } }); // orphans last
+  return out;
+}
+// A session's color-picker group color: a worktree agent uses its project's MAIN
+// session color (the one it's working under); a main session uses its own.
+function groupColor(s) {
+  if (s.worktree && s.project) {
+    const main = sessions.find(x => !x.worktree && x.project === s.project);
+    if (main && main.color) return main.color;
+  }
+  return s.color || null;
+}
+// A color value is a hex ("#rrggbb") OR a two-color stripe ("stripe:#a/#b").
+function colorCss(v) { // background value: solid hex, or a striped gradient
+  if (!v) return "";
+  if (v.indexOf("stripe:") === 0) { const p = v.slice(7).split("/"); return "repeating-linear-gradient(45deg," + p[0] + " 0 9px," + p[1] + " 9px 18px)"; }
+  return v;
+}
+function colorBar(v) { // a SOLID color for the left bar / border (can't be a gradient)
+  if (!v) return "";
+  return v.indexOf("stripe:") === 0 ? v.slice(7).split("/")[0] : v;
+}
+function textOn(v) { // readable text color on this background (dark text on light, white on dark)
+  let hex = v && v.indexOf("stripe:") === 0 ? v.slice(7).split("/")[0] : v;
+  if (!hex || hex[0] !== "#" || hex.length < 7) return "#fff";
+  const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.6 ? "#0d1117" : "#fff";
+}
+function renderTabs() {
+  const t = $("tabs");
+  t.innerHTML = "";
+  orderedSessions().forEach(s => {
+    const el = document.createElement("div");
+    const st = states[s.id];
+    let cls = "tab" + (s.id === activeId ? " active" : "") + (s.worktree ? " wt" : "");
+    // dot shows only while the session's latest settle is UNSEEN (cleared on tab-click)
+    if (!acked[s.id]) {
+      if (st === "choice") cls += " need-choice";
+      else if (st === "idle") cls += " need-idle";
+    }
+    el.className = cls;
+    const gc = groupColor(s);                              // its color-picker group color (hex or stripe)
+    const bar = colorBar(gc);
+    el.style.setProperty("--bar", colorCss(gc) || "transparent"); // left strip — solid OR striped
+    if (s.id === activeId && gc) {                          // selected tab fills with its color/stripe
+      el.style.background = colorCss(gc); el.style.borderColor = bar; el.style.color = textOn(gc);
+    }
+    const dot = document.createElement("span"); dot.className = "tdot";
+    el.appendChild(dot);
+    el.appendChild(document.createTextNode(s.worktree ? "↳ " + s.name.replace(/^.*⑂\s*/, "") : s.name));
+    el.onclick = () => selectSession(s.id);
+    // rename/color menu: double-click, right-click, or long-press
+    el.ondblclick = (e) => { e.preventDefault(); openTabMenu(s.id, e.clientX, e.clientY); };
+    el.oncontextmenu = (e) => { e.preventDefault(); openTabMenu(s.id, e.clientX, e.clientY); };
+    let lp = null;
+    el.addEventListener("touchstart", (e) => { lp = setTimeout(() => { const t0 = e.touches[0]; openTabMenu(s.id, t0.clientX, t0.clientY); }, 550); }, { passive: true });
+    el.addEventListener("touchend", () => clearTimeout(lp));
+    el.addEventListener("touchmove", () => clearTimeout(lp));
+    t.appendChild(el);
+  });
+  const kill = document.createElement("div");
+  kill.className = "tab kill";
+  kill.textContent = "✕";
+  kill.title = "Close current session";
+  kill.onclick = () => { if (activeId && confirm("Close this session?")) send({ type: "kill", id: activeId }); };
+  if (sessions.length) t.appendChild(kill);
+  const nb = document.createElement("div");
+  nb.id = "newBtn";
+  nb.textContent = "+ New";
+  nb.onclick = newSession;
+  t.appendChild(nb);
+  const rs = document.createElement("div");
+  rs.id = "resumeBtn";
+  rs.textContent = "↻ Resume";
+  rs.title = "Reopen a saved Claude session in a new tab";
+  rs.onclick = openResumeList;
+  t.appendChild(rs);
+  const wt = document.createElement("div");
+  wt.id = "wtBtn";
+  wt.textContent = "⑂ Parallel";
+  wt.title = "Run a parallel agent in an isolated git worktree";
+  wt.onclick = newWorktree;
+  t.appendChild(wt);
+  const gt = document.createElement("div");
+  gt.id = "gatherBtn";
+  gt.textContent = "⇊ Gather";
+  gt.title = "Merge all parallel agents' work back into the project's main branch";
+  gt.onclick = newGather;
+  t.appendChild(gt);
+  const cp = document.createElement("div");
+  cp.id = "compactBtn";
+  cp.textContent = "🧹 Compact";
+  cp.title = "Send /compact to all at-rest (idle) sessions to shrink their context — skips working/waiting ones";
+  cp.onclick = compactIdle;
+  t.appendChild(cp);
+  const dp = document.createElement("div");
+  dp.id = "deployBtn";
+  dp.textContent = "🚀 Deploy";
+  dp.title = "Deploy the CURRENT tab's project live (only this one)";
+  dp.onclick = deployActive;
+  t.appendChild(dp);
+}
+
+// Compact context — but ONLY for sessions at rest (idle). Working/waiting sessions
+// are skipped so /compact never interrupts them. It lists the candidates and asks
+// first, because /compact summarizes each one (a small token cost) — you stay the
+// judge of which are actually heavy.
+function compactIdle() {
+  const idle = orderedSessions().filter(s => states[s.id] === "idle");
+  if (!idle.length) { alert("No at-rest sessions to compact right now.\n\nOnly idle sessions are compacted, so working or waiting ones are never interrupted."); return; }
+  const list = idle.map(s => "  • " + s.name).join("\n");
+  if (!confirm("Send /compact to these " + idle.length + " at-rest session(s)?\n\n" + list + "\n\n/compact summarizes each one (a small token cost), so do this when they feel heavy. Working/waiting sessions are skipped.")) return;
+  idle.forEach((s, i) => setTimeout(() => {
+    send({ type: "input", id: s.id, data: "/compact" });
+    setTimeout(() => send({ type: "input", id: s.id, data: "\r" }), 80); // Enter as its own keystroke so it submits
+  }, i * 180)); // stagger so we don't flood the server
+}
+
+// Deploy ONLY the active tab's project (never multiple). Warns if it's a worktree.
+function deployActive() {
+  const s = sessions.find(x => x.id === activeId);
+  if (!s) { alert("Open a project tab first."); return; }
+  if (!s.deployable) { alert((s.project || "This session") + (s.project ? " has no deploy command set." : " — switch to a project tab to deploy.")); return; }
+  let msg = "Deploy " + s.project + " LIVE now?";
+  if (s.worktree) msg = "⚠ This is a WORKTREE (branch) tab — deploying it pushes this branch's UNMERGED code live.\n\nUsually: ⇊ Gather first, then deploy from the main " + s.project + " tab.\n\nDeploy this worktree anyway?";
+  if (confirm(msg)) send({ type: "deploy", id: activeId });
+}
+
+// ---- one-tap resume picker ----
+function openResumeList() {
+  $("resumeOverlay").classList.add("show");
+  $("resumeList").innerHTML = '<div class="rsempty">Loading saved sessions…</div>';
+  send({ type: "list-resumable" });
+}
+function closeResume() { $("resumeOverlay").classList.remove("show"); }
+function relTime(ms) {
+  const s = (Date.now() - ms) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return Math.floor(s / 60) + "m ago";
+  if (s < 86400) return Math.floor(s / 3600) + "h ago";
+  return Math.floor(s / 86400) + "d ago";
+}
+function renderResumeList(list) {
+  const el = $("resumeList");
+  el.innerHTML = "";
+  if (!list || !list.length) { el.innerHTML = '<div class="rsempty">No saved sessions found (or the server needs the latest restart).</div>'; return; }
+  list.forEach(s => {
+    const d = document.createElement("div"); d.className = "rsitem";
+    const meta = document.createElement("div"); meta.className = "rsmeta";
+    // A worktree transcript is a parallel agent — label it as one so you recognize it.
+    const a = document.createElement("span");
+    a.textContent = s.worktree ? ("↳ " + (s.agentName || s.project)) : (s.project || "session");
+    if (s.worktree) { a.style.color = "#d29922"; a.title = "parallel agent (worktree) — reopens as an agent"; }
+    const b = document.createElement("span"); b.textContent = relTime(s.mtime);
+    meta.append(a, b);
+    const prev = document.createElement("div"); prev.className = "rsprev"; prev.textContent = s.preview || "(session)";
+    d.append(meta, prev);
+    d.onclick = () => {
+      send({ type: "resume-open", sessionId: s.sessionId, cwd: s.cwd, name: s.worktree ? s.agentName : ((s.project || "") + ": " + (s.preview || "").slice(0, 24)) });
+      closeResume();
+    };
+    el.appendChild(d);
+  });
+}
+
+// Merge all of a project's parallel worktree branches into main, in one click.
+function newGather() {
+  const git = projects.filter(p => p.git);
+  if (!git.length) { alert("No git projects to gather."); return; }
+  let msg = "Gather = merge all parallel agents' committed work into the project's main branch.\n\n⚠ Commit each agent's work in its tab FIRST.\n\nPick the project by number:\n";
+  git.forEach((p, i) => msg += `  ${i + 1}. ${p.name}\n`);
+  const pick = prompt(msg, "1");
+  if (pick === null) return;
+  const proj = git[parseInt(pick, 10) - 1];
+  if (!proj) { alert("Enter a project number."); return; }
+  send({ type: "gather", project: proj.name });
+}
+
+// ---- rename + color menu ----
+const GROUP_COLORS = [
+  "#4f8cff", "#2ea043", "#d29922", "#e056fd", "#16b8a6", "#f85149", "#7c5cff", "#ff8c42",
+  "#ec4899", "#db2777", "#a855f7", "#6366f1", "#0ea5e9", "#0891b2", "#10b981", "#65a30d",
+  "#b45309", "#ea580c", "#e11d48", "#64748b", "#000000", "#ffffff",
+  // two-color stripe combos (stored as "stripe:#a/#b", rendered as a diagonal stripe)
+  "stripe:#f85149/#2ea043", "stripe:#4f8cff/#facc15", "stripe:#7c5cff/#ff8c42", "stripe:#ec4899/#16b8a6"
+];
+let tabMenuId = null;
+function openTabMenu(id, x, y) {
+  const s = sessions.find(z => z.id === id);
+  if (!s) return;
+  tabMenuId = id;
+  $("tmName").value = s.name || "";
+  const c = $("tmColors"); c.innerHTML = "";
+  GROUP_COLORS.forEach(col => {
+    const sw = document.createElement("div");
+    sw.className = "tmsw" + (s.color === col ? " sel" : "");
+    sw.style.background = colorCss(col);
+    sw.onclick = () => { send({ type: "color", id: tabMenuId, color: col }); c.querySelectorAll(".tmsw").forEach(x => x.classList.remove("sel")); sw.classList.add("sel"); };
+    c.appendChild(sw);
+  });
+  const none = document.createElement("div");
+  none.className = "tmsw none" + (s.color ? "" : " sel"); none.textContent = "∅"; none.title = "no color";
+  none.onclick = () => { send({ type: "color", id: tabMenuId, color: null }); c.querySelectorAll(".tmsw").forEach(x => x.classList.remove("sel")); none.classList.add("sel"); };
+  c.appendChild(none);
+  const m = $("tabMenu"); m.style.display = "block";
+  m.style.left = Math.max(8, Math.min(x, innerWidth - 244)) + "px";
+  m.style.top = Math.max(8, Math.min(y, innerHeight - 190)) + "px";
+  setTimeout(() => $("tmName").focus(), 30);
+}
+function closeTabMenu() { $("tabMenu").style.display = "none"; tabMenuId = null; }
+function tabMenuSave() { if (tabMenuId) { const n = $("tmName").value.trim(); if (n) send({ type: "rename", id: tabMenuId, name: n }); } closeTabMenu(); }
+function tabMenuKill() { const id = tabMenuId; closeTabMenu(); if (id && confirm("Close this session?")) send({ type: "kill", id }); }
+$("tmName").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); tabMenuSave(); } else if (e.key === "Escape") closeTabMenu(); });
+document.addEventListener("pointerdown", e => { const m = $("tabMenu"); if (m.style.display === "block" && !m.contains(e.target) && !e.target.classList.contains("tab")) closeTabMenu(); }, true);
+
+// Create an isolated worktree session so multiple agents can work one project safely.
+function newWorktree() {
+  if (!projects.length) { alert("Projects still loading — try again in a second."); return; }
+  const git = projects.filter(p => p.git);
+  const nongit = projects.filter(p => !p.git);
+  let msg = "Parallel agent in an ISOLATED copy (git worktree) — edits won't clash with your other sessions.\n\nPick a project by number:\n";
+  git.forEach((p, i) => msg += `  ${i + 1}. ${p.name}\n`);
+  if (nongit.length) msg += "\nNot git-ready yet (type its name to set it up): " + nongit.map(p => p.name).join(", ");
+  const pick = prompt(msg, git.length ? "1" : "");
+  if (pick === null) return;
+  const idx = parseInt(pick, 10) - 1;
+  const proj = git[idx];
+  if (!proj) {
+    const ng = nongit.find(p => p.name.toLowerCase() === String(pick).trim().toLowerCase());
+    if (ng) {
+      if (confirm(`${ng.name} isn't a git repo. Make it git-ready now? (creates a repo + an initial commit of its current files)`))
+        send({ type: "gitinit", project: ng.name });
+      return;
+    }
+    alert("Please enter the number of a git project.");
+    return;
+  }
+  const name = prompt(`Short name for this parallel agent (becomes branch "wt/<name>"):`, "feature");
+  if (name === null) return;
+  send({ type: "worktree", project: proj.name, name });
+}
+
+function sendFocus() { send({ type: "focus", id: activeId, visible: document.visibilityState === "visible" }); }
+document.addEventListener("visibilitychange", () => { sendFocus(); if (document.visibilityState === "visible") doFit(); });
+window.addEventListener("focus", () => { sendFocus(); doFit(); }); // returning to this device re-claims the terminal size
+function selectSession(id) {
+  activeId = id;
+  acked[id] = true; // clicking the TAB marks it seen → its dot clears
+  sendFocus(); // tell server which session we're watching (suppresses its phone push)
+  renderTabs();
+  updateBanner();
+  if (term) term.reset();
+  send({ type: "attach", id });
+  setTimeout(doFit, 30);
+  if (!isMobile && term) setTimeout(() => { try { term.focus(); } catch {} }, 70); // ready to type
+  if (readerOpen) { const s = sessions.find(x => x.id === id); $("readerTitle").textContent = "📖 " + (s ? s.name : "Reading"); }
+}
+
+// Apply a state change from the server: update tab glow, banner, and buzz the
+// phone when a session newly needs attention.
+let alertTimers = {};
+function applyState(id, state) {
+  const prev = states[id];
+  states[id] = state;
+  if (prev !== state) {
+    // A fresh settle (choice/idle) is UNSEEN → show its dot — unless you're already
+    // watching that exact tab, in which case you've effectively seen it. "active"
+    // means working → nothing to acknowledge.
+    if (state === "choice" || state === "idle") {
+      const watching = (id === activeId) && document.visibilityState === "visible" && document.hasFocus();
+      acked[id] = watching;
+    } else {
+      acked[id] = true;
+    }
+  }
+  renderTabs();
+  if (id === activeId) updateBanner();
+  if (prev === state) return;
+  // State moved on → cancel any pending alert (it was auto-accepted, answered, or a flicker).
+  if (alertTimers[id]) { clearTimeout(alertTimers[id]); delete alertTimers[id]; }
+  if (state !== "choice" && state !== "idle") return; // "active" = working → silent
+  // Sound only for things that actually matter to you:
+  //  • idle  = "baking" finished → a done ping.
+  //  • choice that's STILL up after the delay = a real decision needing you. Simple
+  //    yes/no prompts get auto-accepted within ~1s, so they clear before this fires
+  //    and stay silent; only multi-option prompts the auto-accepter skips will ring.
+  const delay = state === "choice" ? 1300 : 1600;
+  alertTimers[id] = setTimeout(() => {
+    delete alertTimers[id];
+    if (states[id] !== state) return; // changed in the meantime → don't ring
+    const focusedHere = (id === activeId) && document.visibilityState === "visible" && document.hasFocus();
+    if (focusedHere) return;
+    if (navigator.vibrate) navigator.vibrate(state === "choice" ? [70, 50, 70] : [140]);
+    if (alertsOn) { beep(state); notify(id, state); }
+  }, delay);
+}
+
+// ---- alerts (sound + browser notification when a session needs you) ----
+let alertsOn = localStorage.getItem("ccAlerts") !== "off";
+let audioCtx = null;
+function beep(kind) {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.resume) audioCtx.resume();
+    const now = audioCtx.currentTime;
+    const tones = kind === "choice" ? [880, 1175] : [660]; // choice = two-note; idle/done = one
+    tones.forEach((f, i) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain(), t = now + i * 0.18;
+      o.type = "sine"; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.25, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+      o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t + 0.18);
+    });
+  } catch {}
+}
+function notify(id, state) {
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  const s = sessions.find(x => x.id === id);
+  const name = s ? s.name : "Session";
+  const title = state === "choice" ? "⚡ " + name + " needs you" : "✓ " + name + " finished";
+  const body = state === "choice" ? "Waiting for a 1 / 2 / yes response" : "Ready for your next message";
+  try {
+    const n = new Notification(title, { body, tag: "tb-" + id, renotify: true });
+    n.onclick = () => { window.focus(); selectSession(id); n.close(); };
+  } catch {}
+}
+function updateBell() { $("bell").textContent = alertsOn ? "🔔" : "🔕"; $("bell").style.opacity = alertsOn ? "1" : "0.45"; }
+let bannerTimer = null;
+function updateBanner() {
+  const b = $("statebar");
+  const st = states[activeId];
+  clearTimeout(bannerTimer);
+  // The banner is just a momentary flash — the tab dot is the lasting indicator,
+  // so the banner never permanently covers the console view.
+  if (st === "choice") {
+    b.className = "choice"; b.textContent = "⚡ Waiting for you — tap 1 / 2 / 3 or ✓ yes, continue";
+    bannerTimer = setTimeout(() => { b.className = ""; }, 3000);
+  } else if (st === "idle") {
+    b.className = "idle"; b.textContent = "✓ Finished — ready for your next message";
+    bannerTimer = setTimeout(() => { b.className = ""; }, 800);
+  } else {
+    b.className = ""; b.textContent = "";
+  }
+}
+
+function newSession() {
+  const name = prompt("Session name:", "session");
+  if (name === null) return;
+  const cwd = prompt("Start folder (blank = home):", "C:\\Users\\socia") || "";
+  send({ type: "create", name: name || "session", cwd });
+}
+
+// quick keys
+document.querySelectorAll(".key").forEach(k => {
+  k.addEventListener("click", () => {
+    if (!activeId) return;
+    stickBottom = true; // tapping a key = jump to bottom to see the result
+    if (k.dataset.send !== undefined) {
+      const data = k.dataset.send.replace(/\\r/g, "\r").replace(/\\t/g, "\t").replace(/\\x1b/g, "\x1b").replace(/\\x03/g, "\x03").replace(/\\x1a/g, "\x1a");
+      if (data.length > 1 && data.endsWith("\r")) {
+        // e.g. "yes, continue" / "clear" — split off the Enter so it submits
+        send({ type: "input", id: activeId, data: data.slice(0, -1) });
+        setTimeout(() => send({ type: "input", id: activeId, data: "\r" }), 60);
+      } else {
+        send({ type: "input", id: activeId, data });
+      }
+    } else if (k.dataset.key === "up") {
+      send({ type: "input", id: activeId, data: "\x1b[A" });
+    } else if (k.dataset.key === "down") {
+      send({ type: "input", id: activeId, data: "\x1b[B" });
+    }
+    if (!isMobile && term) try { term.focus(); } catch {} // keep typing in the terminal
+  });
+});
+
+// text box — the reliable way to type on mobile
+// Send text, then the Enter as a SEPARATE keystroke a beat later. Sending
+// "text\r" in one burst makes Claude's input treat the newline as part of a
+// paste (cursor drops to a new line, nothing submits). Splitting = a real Enter.
+function typeAndEnter(text) {
+  send({ type: "input", id: activeId, data: text });
+  setTimeout(() => send({ type: "input", id: activeId, data: "\r" }), 60);
+}
+function sendText() {
+  const v = $("txt").value;
+  if (!activeId) return;
+  if (v === "") return; // ignore empty Enter-mashing; use the ⏎ Enter button for a bare Enter
+  stickBottom = true;   // sending? jump to the bottom to watch the result
+  typeAndEnter(v);
+  $("txt").value = "";
+  $("txt").focus(); // keep the keyboard up so you can keep typing
+}
+$("send").addEventListener("click", sendText);
+$("txt").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); sendText(); } });
+
+// alerts bell wiring
+updateBell();
+$("bell").addEventListener("click", () => {
+  alertsOn = !alertsOn;
+  localStorage.setItem("ccAlerts", alertsOn ? "on" : "off");
+  if (alertsOn) {
+    if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
+    beep("idle"); // confirmation blip (also unlocks audio via this tap)
+  }
+  updateBell();
+});
+
+// reading view wiring
+$("readBtn").addEventListener("click", openReader);
+$("rtxt").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); readerSend(); } });
+
+// boot
+const saved = localStorage.getItem("bridgePin");
+if (saved) { pendingPin = saved; }
+connect();
+</script>
+</body>
+</html>

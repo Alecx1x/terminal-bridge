@@ -1,0 +1,14 @@
+{
+  "name": "terminal-bridge",
+  "version": "1.0.0",
+  "description": "Control your PC terminal sessions from your phone over LAN",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "node-pty": "^1.1.0-beta34",
+    "ws": "^8.18.0"
+  }
+}
