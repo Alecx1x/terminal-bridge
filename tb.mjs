@@ -30,8 +30,9 @@ function find(list, name) {
   return list.find((s) => s.id === name) || list.find((s) => (s.name || "").toLowerCase().includes(q));
 }
 
-if (!cmd) die('usage: tb.mjs list | send <tab> "<text>" | key <tab> <enter|esc|ctrl-c|1|2|3|...>');
+if (!cmd) die('usage: tb.mjs list | send <tab> "<text>" | key <tab> <enter|esc|ctrl-c|1|2|3|...> | rename <tab> "<new name>"');
 
+let acted = false; // one-shot guard so a post-create sessions broadcast doesn't re-run the command
 const ws = new WebSocket("ws://localhost:" + PORT);
 ws.on("error", (e) => die("Can't reach the bridge on :" + PORT + " (" + e.message + "). Is it running?"));
 setTimeout(() => die("timed out talking to the bridge"), 8000);
@@ -40,7 +41,18 @@ ws.on("message", (raw) => {
   let m; try { m = JSON.parse(raw); } catch { return; }
   if (m.type === "auth_required") { ws.send(JSON.stringify({ type: "auth", pin: SECRET })); return; }
   if (m.type === "auth_fail") return die("auth failed — check bridge-secret.txt or $BRIDGE_PIN");
+  if (m.type === "created" && cmd === "open") { // new tab made → boot claude in it
+    const id = m.id;
+    setTimeout(() => {
+      ws.send(JSON.stringify({ type: "input", id, data: "claude\r" }));
+      console.log("opened new tab " + id + " and started claude");
+      setTimeout(() => process.exit(0), 250);
+    }, 450);
+    return;
+  }
   if (m.type !== "sessions") return; // wait for the session list (sent right after auth_ok)
+  if (acted) return; // a 'create' triggers a 2nd sessions broadcast — only act on the first list
+  acted = true;
   const list = m.list;
 
   if (cmd === "list") {
@@ -58,6 +70,33 @@ ws.on("message", (raw) => {
       console.log(`sent to "${s.name}": ${text.slice(0, 60)}${text.length > 60 ? "…" : ""}`);
       setTimeout(() => process.exit(0), 150);
     }, 80);
+    return;
+  }
+  if (cmd === "rename") {
+    const s = find(list, rest[0]); if (!s) return die(`no tab matching "${rest[0]}". Run: tb.mjs list`);
+    const name = rest.slice(1).join(" ");
+    if (!name) return die('nothing to rename to. Usage: tb.mjs rename <tab> "<new name>"');
+    ws.send(JSON.stringify({ type: "rename", id: s.id, name }));
+    setTimeout(() => { console.log(`renamed "${s.name}" → "${name}"`); process.exit(0); }, 200);
+    return;
+  }
+  if (cmd === "open") { // open <cwd> [name] — reuse a tab at that folder, else create one + run claude
+    const cwd = rest[0];
+    if (!cwd) return die('usage: tb.mjs open "<cwd>" ["<name>"]');
+    const name = rest.slice(1).join(" ") || cwd.split(/[\\/]/).filter(Boolean).pop();
+    const existing = list.find((s) => (s.cwd || "").toLowerCase() === cwd.toLowerCase());
+    if (existing) {
+      ws.send(JSON.stringify({ type: "focus", id: existing.id }));
+      console.log("reused existing tab " + existing.id + " (" + existing.name + ")");
+      return setTimeout(() => process.exit(0), 200);
+    }
+    ws.send(JSON.stringify({ type: "create", name, cwd })); // 'created' handler above runs claude
+    return;
+  }
+  if (cmd === "kill") {
+    const s = find(list, rest[0]); if (!s) return die(`no tab matching "${rest[0]}". Run: tb.mjs list`);
+    ws.send(JSON.stringify({ type: "kill", id: s.id }));
+    setTimeout(() => { console.log(`killed "${s.name}" (${s.id})`); process.exit(0); }, 200);
     return;
   }
   if (cmd === "key") {
